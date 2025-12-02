@@ -1,0 +1,1115 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ============================================
+// USUÁRIOS E WORKSPACES
+// ============================================
+
+model User {
+  id              String    @id @default(cuid())
+  name            String
+  email           String    @unique
+  passwordHash    String?
+  emailVerified   DateTime?
+  image           String?
+  isPlatformAdmin Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  workspaceUsers           WorkspaceUser[]
+  workspaceInvitesSent     WorkspaceInvite[] @relation("InviteSentBy")
+  workspaceInvitesAccepted WorkspaceInvite[] @relation("InviteAcceptedBy")
+  assignedConversations    Conversation[]    @relation("AssignedUser")
+  pausedAiConversations    Conversation[]    @relation("AiPausedByUser")
+  createdAppointments      Appointment[]     @relation("AppointmentCreatedBy")
+  messages                 Message[]         @relation("MessageAuthor")
+  ownedDeals               Deal[]            @relation("DealOwner")
+  departmentId             String?
+  department               Department?       @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  @@map("users")
+}
+
+model Workspace {
+  id          String          @id @default(cuid())
+  name        String
+  slug        String          @unique
+  status      WorkspaceStatus @default(TRIAL)
+  plan        WorkspacePlan   @default(FREE)
+  planStatus  String          @default("ACTIVE")
+  trialEndsAt DateTime?
+  expiresAt   DateTime?
+  dealsIntakeSecret String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relacionamentos
+  workspaceUsers       WorkspaceUser[]
+  workspaceInvites     WorkspaceInvite[]
+  subscriptions        Subscription[]
+  channels             Channel[]
+  contacts             Contact[]
+  conversations        Conversation[]
+  messages             Message[]
+  tags                 Tag[]
+  pipelines            Pipeline[]
+  deals                Deal[]
+  leads                Lead[]
+  products             Product[]
+  lossReasons          LossReason[]
+  calendars            Calendar[]
+  appointments         Appointment[]
+  aiConfig             AiConfig?
+  aiKnowledgeDocuments AiKnowledgeDocument[]
+  businessHours        BusinessHours?
+  holidays             Holiday[]
+  departments          Department[]
+  whatsappInstance     WhatsappInstance?
+  crmLeads             CrmLead[]
+  crmDeals             CrmDeal[]
+  crmProducts          CrmProduct[]
+  crmDealProducts      CrmDealProduct[]
+  crmLossReasons       CrmLossReason[]
+  crmTags              CrmTag[]
+  crmLists             CrmList[]
+  crmDealsIntakeLogs   CrmDealsIntakeLog[]
+  crmWebhookLogs       CrmWebhookLog[]
+  crmDealsIntakeConfig CrmDealsIntakeConfig?
+  crmLeadForms         CrmLeadForm[]
+  whatsappCrmSettings  WhatsappCrmSettings?
+
+  @@map("workspaces")
+}
+
+enum WorkspaceStatus {
+  TRIAL
+  ACTIVE
+  SUSPENDED
+}
+
+enum WorkspacePlan {
+  FREE
+  PRO
+}
+
+model WorkspaceUser {
+  id          String        @id @default(cuid())
+  userId      String
+  workspaceId String
+  role        WorkspaceRole @default(MEMBER)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+  @@map("workspace_users")
+}
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+model WorkspaceInvite {
+  id          String        @id @default(cuid())
+  workspaceId String
+  email       String
+  role        WorkspaceRole @default(MEMBER)
+
+  token     String       @unique
+  status    InviteStatus @default(PENDING)
+  expiresAt DateTime?
+
+  invitedBy   User?   @relation("InviteSentBy", fields: [invitedById], references: [id], onDelete: SetNull)
+  invitedById String?
+
+  acceptedBy   User?   @relation("InviteAcceptedBy", fields: [acceptedById], references: [id], onDelete: SetNull)
+  acceptedById String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, email])
+  @@index([token])
+  @@map("workspace_invites")
+}
+
+enum InviteStatus {
+  PENDING
+  ACCEPTED
+  CANCELLED
+  EXPIRED
+}
+
+// ============================================
+// INBOX E MENSAGENS
+// ============================================
+
+model Channel {
+  id          String        @id @default(cuid())
+  workspaceId String
+  type        ChannelType
+  name        String
+  status      ChannelStatus @default(ACTIVE)
+
+  // Provedor do canal (para WhatsApp não-oficial: ZAPI, EVOLUTION, etc.)
+  provider           ChannelProvider? // nullable por retrocompatibilidade
+  providerInstanceId String? // ID da instância/sessão no provedor (ex: instanceId da Evolution)
+
+  // Credenciais/identificadores externos (opcionais)
+  instagramPageId    String?
+  instagramAppId     String?
+  instagramAppSecret String?
+
+  facebookPageId    String?
+  facebookAppId     String?
+  facebookAppSecret String?
+
+  whatsappPhoneNumber       String?
+  whatsappPhoneNumberId     String?
+  whatsappBusinessId        String?
+  whatsappBusinessAccountId String?
+  whatsappApiKey            String? // para provedores não-oficiais
+  whatsappCloudApiToken     String? // para oficial/cloud
+
+  webhookSecret String? // segredo para validar webhooks desse canal
+  accessToken   String? // Token de acesso genérico (será criptografado depois)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace     Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  conversations Conversation[]
+
+  @@map("channels")
+}
+
+enum ChannelType {
+  WHATSAPP_OFFICIAL
+  WHATSAPP_UNOFFICIAL
+  INSTAGRAM_DM
+  FACEBOOK_MESSENGER
+  INTERNAL_WEBCHAT
+}
+
+enum ChannelStatus {
+  ACTIVE
+  INACTIVE
+  PENDING_QR // Para canais que estão aguardando conexão via QR Code
+}
+
+enum ChannelProvider {
+  ZAPI
+  EVOLUTION
+  // Outros provedores podem ser adicionados no futuro
+}
+
+model BusinessHours {
+  id          String    @id @default(cuid())
+  workspaceId String    @unique
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  // Timezone IANA do workspace
+  timezone String @default("America/Sao_Paulo")
+
+  // Segunda a domingo (0=domingo, 1=segunda, etc.)
+  mondayOpen     String? // "08:00"
+  mondayClose    String? // "18:00"
+  tuesdayOpen    String?
+  tuesdayClose   String?
+  wednesdayOpen  String?
+  wednesdayClose String?
+  thursdayOpen   String?
+  thursdayClose  String?
+  fridayOpen     String?
+  fridayClose    String?
+  saturdayOpen   String?
+  saturdayClose  String?
+  sundayOpen     String?
+  sundayClose    String?
+
+  // Flags gerais
+  enabled             Boolean @default(true)
+  allowAiOutsideHours Boolean @default(true) // IA pode responder fora do horário, mas em tom de "fora de horário"
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("business_hours")
+}
+
+model Holiday {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  date      DateTime // considerar apenas a data; horário pode ser meia-noite
+  name      String
+  isFullDay Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+
+  @@map("holidays")
+}
+
+model Contact {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String?
+  phone       String?
+  email       String?
+  avatar      String?
+  source      String? // Origem do contato
+  metadata    Json? // Dados adicionais em JSON
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace     Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  conversations Conversation[]
+  deals         Deal[]
+  appointments  Appointment[]
+
+  @@map("contacts")
+}
+
+model Conversation {
+  id               String             @id @default(cuid())
+  workspaceId      String
+  contactId        String
+  channelId        String
+  status           ConversationStatus @default(OPEN)
+  assignedToUserId String?
+  departmentId     String?
+
+  // Controle IA x Humano
+  currentHandler   ConversationHandler @default(AI)
+  aiStatus         AiStatus            @default(ENABLED)
+  aiPausedByUserId String?
+  aiPausedReason   String?
+  aiPausedAt       DateTime?
+  humanRequested   Boolean             @default(false)
+  humanRequestedAt DateTime?
+  lastAiReplyAt    DateTime?
+  lastHumanReplyAt DateTime?
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  lastMessageAt DateTime?
+
+  workspace      Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  contact        Contact           @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  channel        Channel           @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  assignedToUser User?             @relation("AssignedUser", fields: [assignedToUserId], references: [id])
+  aiPausedByUser User?             @relation("AiPausedByUser", fields: [aiPausedByUserId], references: [id])
+  department     Department?       @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  messages       Message[]
+  tags           ConversationTag[]
+
+  @@map("conversations")
+}
+
+enum ConversationStatus {
+  OPEN
+  PENDING
+  CLOSED
+}
+
+enum ConversationHandler {
+  AI
+  HUMAN
+}
+
+enum AiStatus {
+  ENABLED
+  PAUSED
+  DISABLED
+}
+
+model Message {
+  id             String           @id @default(cuid())
+  workspaceId    String
+  conversationId String
+  direction      MessageDirection
+  content        String // Texto da mensagem ou JSON payload
+  externalId     String? // ID da mensagem no canal externo
+  authorUserId   String? // User que enviou (quando for agente humano)
+  provider       String? // "whatsapp", "internal", etc.
+  status         MessageStatus    @default(PENDING)
+  sentAt         DateTime         @default(now())
+  readAt         DateTime?
+  metadata       Json? // Dados adicionais (anexos, tipo de mídia, etc.)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  workspace    Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  authorUser   User?        @relation("MessageAuthor", fields: [authorUserId], references: [id], onDelete: SetNull)
+
+  @@map("messages")
+}
+
+enum MessageDirection {
+  INCOMING
+  OUTGOING
+  AI
+}
+
+enum MessageStatus {
+  PENDING
+  SENT
+  ERROR
+  DELIVERED
+  READ
+}
+
+model Tag {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  color       String   @default("#3B82F6")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace     Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  conversations ConversationTag[]
+  leadTags      LeadTag[]
+  dealTags      DealTag[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+  @@map("tags")
+}
+
+model ConversationTag {
+  conversationId String
+  tagId          String
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  tag          Tag          @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, tagId])
+  @@map("conversation_tags")
+}
+
+// ============================================
+// CRM (PIPELINES E DEALS)
+// ============================================
+
+model Lead {
+  id           String   @id @default(cuid())
+  workspaceId  String
+  externalId   String? // id do lead em sistema externo, ex: Kukuna
+  name         String
+  email        String?
+  phone        String? // número completo com DDD
+  ddi          String? // ex: "+55"
+  companyName  String?
+  customFields Json? // dados extras flexíveis (MVP)
+  metadata     Json? // utms, origem da campanha etc.
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  deals     Deal[]
+  leadTags  LeadTag[]
+
+  @@unique([workspaceId, externalId])
+  @@index([workspaceId])
+  @@map("leads")
+}
+
+model Pipeline {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  isDefault   Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  stages    Stage[]
+  deals     Deal[]
+
+  @@map("pipelines")
+}
+
+model Stage {
+  id         String   @id @default(cuid())
+  pipelineId String
+  name       String
+  order      Int
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  pipeline Pipeline @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+  deals    Deal[]
+
+  @@map("stages")
+}
+
+model Deal {
+  id                String     @id @default(cuid())
+  workspaceId       String
+  pipelineId        String
+  stageId           String
+  contactId         String?
+  leadId            String? // novo campo para relacionar com Lead
+  externalId        String? // id do negócio no sistema externo (se houver)
+  title             String
+  valueCents        Int? // valor em centavos (mantido para compatibilidade)
+  value             Decimal?   @db.Decimal(10, 2) // novo campo para valor
+  currency          String?    @default("BRL")
+  status            DealStatus @default(OPEN)
+  pipelineKey       String? // slug da pipeline (ex: "padrao")
+  stageKey          String? // slug da etapa (ex: "novo_lead")
+  lossReasonId      String?
+  conversationId    String? // conversa associada na Inbox
+  ownerUserId       String?
+  source            String?
+  expectedCloseDate DateTime?
+  description       String?
+  customFields      Json?
+  metadata          Json?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  workspace  Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  pipeline   Pipeline      @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+  stage      Stage         @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  contact    Contact?      @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  lead       Lead?         @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  lossReason LossReason?   @relation(fields: [lossReasonId], references: [id], onDelete: SetNull)
+  ownerUser  User?         @relation("DealOwner", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  products   DealProduct[]
+  dealTags   DealTag[]
+
+  @@index([workspaceId])
+  @@index([leadId])
+  @@map("deals")
+}
+
+enum DealStatus {
+  OPEN
+  WON
+  LOST
+}
+
+model LeadTag {
+  leadId String
+  tagId  String
+
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  tag  Tag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([leadId, tagId])
+  @@map("lead_tags")
+}
+
+model DealTag {
+  dealId String
+  tagId  String
+
+  deal Deal @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  tag  Tag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([dealId, tagId])
+  @@map("deal_tags")
+}
+
+model Product {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  sku         String? // identificador único do produto
+  price       Decimal? @db.Decimal(10, 2)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  deals     DealProduct[]
+
+  @@unique([workspaceId, sku])
+  @@index([workspaceId])
+  @@map("products")
+}
+
+model DealProduct {
+  dealId    String
+  productId String
+  quantity  Int      @default(1)
+  price     Decimal? @db.Decimal(10, 2) // snapshot do preço na época do negócio
+
+  deal    Deal    @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([dealId, productId])
+  @@map("deal_products")
+}
+
+model LossReason {
+  id                   String   @id @default(cuid())
+  workspaceId          String
+  name                 String
+  description          String?
+  requireJustification Boolean  @default(false)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  deals     Deal[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+  @@map("loss_reasons")
+}
+
+// ============================================
+// CRM CORE (DATACRAZY INSPIRED)
+// ============================================
+
+enum CrmLeadStatus {
+  NEW
+  ACTIVE
+  WON
+  LOST
+  INACTIVE
+}
+
+enum CrmDealStatus {
+  OPEN
+  WON
+  LOST
+}
+
+model CrmLead {
+  id           String        @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name         String
+  companyName  String?
+  email        String?
+  ddi          String?
+  phone        String?
+  cpfCnpj      String?
+  origin       String?
+  site         String?
+  cep          String?
+  address      String?
+  neighborhood String?
+  city         String?
+  state        String?
+  country      String?
+  externalId   String?
+  notes        String?
+  status       CrmLeadStatus @default(NEW)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  deals CrmDeal[]
+  tags  CrmLeadTag[]
+  lists CrmLeadList[]
+
+  @@unique([workspaceId, externalId], name: "crm_lead_workspace_external_unique")
+  @@index([workspaceId])
+  @@index([status])
+  @@map("crm_leads")
+}
+
+model CrmDeal {
+  id           String         @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  leadId       String
+  lead         CrmLead        @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  title        String
+  value        Decimal?       @db.Decimal(10, 2)
+  currency     String?
+  status       CrmDealStatus  @default(OPEN)
+  pipeline     String?
+  stage        String?
+  productId    String?
+  product      CrmProduct?    @relation(fields: [productId], references: [id], onDelete: SetNull)
+  lossReasonId String?
+  lossReason   CrmLossReason? @relation(fields: [lossReasonId], references: [id], onDelete: SetNull)
+  lossNote     String?
+  source       String?
+  externalId   String?
+  closedAt     DateTime?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  dealProducts CrmDealProduct[]
+
+  @@unique([workspaceId, externalId], name: "crm_deal_workspace_external_unique")
+  @@index([workspaceId])
+  @@index([leadId])
+  @@index([status])
+  @@map("crm_deals")
+}
+
+model CrmProduct {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+
+  /// ID externo vindo de sistemas como Datacrazy, n8n etc.
+  externalId String? // idempotência por workspace + externalId
+
+  name      String
+  unitPrice Decimal? @db.Decimal(12, 2)
+  isActive  Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  dealProducts CrmDealProduct[]
+  CrmDeal      CrmDeal[]
+
+  @@unique([workspaceId, externalId], name: "crm_product_workspace_external_unique")
+  @@index([workspaceId])
+  @@map("crm_products")
+}
+
+model CrmDealProduct {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+
+  dealId String
+  deal   CrmDeal @relation(fields: [dealId], references: [id])
+
+  productId String
+  product   CrmProduct @relation(fields: [productId], references: [id])
+
+  quantity  Int      @default(1)
+  unitPrice Decimal? @db.Decimal(12, 2) // preço usado no negócio (pode divergir do catálogo)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([dealId, productId], name: "crm_deal_product_unique")
+  @@index([dealId])
+  @@index([productId])
+  @@map("crm_deal_products")
+}
+
+model CrmLossReason {
+  id                   String    @id @default(cuid())
+  workspaceId          String
+  workspace            Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name                 String
+  requireJustification Boolean   @default(false)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  deals CrmDeal[]
+
+  @@index([workspaceId])
+  @@map("crm_loss_reasons")
+}
+
+model CrmTag {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  color       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  leads CrmLeadTag[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+  @@map("crm_tags")
+}
+
+model CrmLeadTag {
+  leadId  String
+  tagId   String
+  addedAt DateTime @default(now())
+
+  lead CrmLead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  tag  CrmTag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([leadId, tagId])
+  @@map("crm_leads_tags")
+}
+
+model CrmList {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  leads CrmLeadList[]
+
+  @@index([workspaceId])
+  @@map("crm_lists")
+}
+
+model CrmLeadList {
+  leadId  String
+  listId  String
+  addedAt DateTime @default(now())
+
+  lead CrmLead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  list CrmList @relation(fields: [listId], references: [id], onDelete: Cascade)
+
+  @@id([leadId, listId])
+  @@map("crm_leads_lists")
+}
+
+model CrmDealsIntakeLog {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace @relation(fields: [workspaceId], references: [id])
+
+  // identificação da requisição
+  requestId    String?   @default(cuid())
+  source       String?   // ex: "postman", "n8n", "form", se quisermos usar no futuro
+
+  // status da operação
+  success      Boolean?
+  statusCode   Int?
+  errorMessage String?   // mensagem resumida em caso de erro
+
+  // metadata opcional
+  createdAt    DateTime  @default(now())
+
+  @@index([workspaceId, createdAt], name: "crm_deals_intake_log_workspace_createdAt_idx")
+  @@map("crm_deals_intake_logs")
+}
+
+model CrmDealsIntakeConfig {
+  id                    String    @id @default(cuid())
+  workspaceId           String    @unique
+  workspace             Workspace @relation(fields: [workspaceId], references: [id])
+
+  securityEnabled       Boolean   @default(false)
+  securityMode          String    @default("TOKEN") // "TOKEN" ou "HMAC_SHA256"
+  securityToken         String?
+  securitySecret        String?
+  securityToleranceSeconds Int    @default(300)
+
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@map("crm_deals_intake_configs")
+}
+
+model CrmLeadForm {
+  id              String   @id @default(cuid())
+  workspaceId     String
+  workspace       Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  name            String      // Nome interno do formulário
+  slug            String      // usado na URL pública, ex: "lead-principal"
+  description     String?     
+
+  // Configurações de criação de lead/negócio
+  pipelineId      String?     // pipeline padrão (se aplicável)
+  stageId         String?     // etapa padrão
+  assignUserId    String?     // usuário responsável
+  tags            String[]    // tags padrão para leads gerados
+
+  redirectUrl     String?     // para onde redirecionar após envio
+  active          Boolean     @default(true)
+
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@unique([workspaceId, slug])
+  @@index([workspaceId])
+  @@index([slug])
+  @@map("crm_lead_forms")
+}
+
+model CrmWebhookLog {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+
+  // endpoint lógico para sabermos de qual integração veio
+  // para este caso vamos usar "crm_deals_intake"
+  endpoint String
+
+  method     String // ex: "POST"
+  statusCode Int
+  success    Boolean
+
+  durationMs   Int?
+  errorMessage String? @db.Text
+
+  createdAt DateTime @default(now())
+
+  @@index([workspaceId, endpoint, createdAt])
+  @@index([workspaceId, endpoint, success, createdAt])
+  @@map("crm_webhook_logs")
+}
+
+model WhatsappCrmSettings {
+  id              String    @id @default(cuid())
+  workspaceId     String    @unique
+  workspace       Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  autoCreateDeal  Boolean   @default(false)  // criar negócio automaticamente ao receber mensagem de contato novo
+  pipelineId      String?   // pipeline padrão
+  stageId         String?   // etapa inicial
+  assignUserId    String?   // responsável padrão
+  tags            String[]  @default([]) // tags padrão, ex: ["whatsapp", "inbound"]
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@map("whatsapp_crm_settings")
+}
+
+// ============================================
+// CALENDÁRIO E COMPROMISSOS
+// ============================================
+
+model Calendar {
+  id               String       @id @default(cuid())
+  workspaceId      String
+  name             String
+  type             CalendarType @default(INTERNAL)
+  googleCalendarId String?
+  timezone         String       @default("America/Sao_Paulo")
+  color            String?
+  isActive         Boolean      @default(true)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  workspace         Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  appointments      Appointment[]
+  aiConfigCalendars AiConfigCalendar[]
+
+  @@map("calendars")
+}
+
+enum CalendarType {
+  INTERNAL
+  GOOGLE
+}
+
+model Appointment {
+  id              String            @id @default(cuid())
+  workspaceId     String
+  calendarId      String
+  contactId       String?
+  conversationId  String? // Conversa que originou o agendamento
+  title           String
+  description     String?
+  startDate       DateTime
+  endDate         DateTime
+  status          AppointmentStatus @default(SCHEDULED)
+  source          AppointmentSource
+  externalEventId String? // ID do evento no Google Calendar
+  createdByUserId String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  calendar      Calendar  @relation(fields: [calendarId], references: [id], onDelete: Cascade)
+  contact       Contact?  @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  createdByUser User?     @relation("AppointmentCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@map("appointments")
+}
+
+enum AppointmentStatus {
+  SCHEDULED
+  RESCHEDULED
+  CANCELLED
+}
+
+enum AppointmentSource {
+  AGENT_AI
+  AGENT_HUMAN
+  MANUAL
+}
+
+// ============================================
+// CONFIGURAÇÕES DE IA
+// ============================================
+
+model AiConfig {
+  id           String  @id @default(cuid())
+  workspaceId  String  @unique
+  openaiApiKey String // Será criptografado depois
+  defaultModel String  @default("gpt-4o-mini")
+  temperature  Float   @default(0.3)
+  maxTokens    Int     @default(1024)
+  systemPrompt String? @db.Text
+
+  // Permissões de agendamento
+  canScheduleAppointments   Boolean @default(false)
+  canRescheduleAppointments Boolean @default(false)
+  canCancelAppointments     Boolean @default(false)
+
+  // Flags gerais
+  isEnabled                   Boolean @default(true)
+  autoStartOnNewConversations Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  calendars AiConfigCalendar[]
+
+  @@map("ai_configs")
+}
+
+model AiConfigCalendar {
+  id         String   @id @default(cuid())
+  aiConfigId String
+  calendarId String
+  createdAt  DateTime @default(now())
+
+  aiConfig AiConfig @relation(fields: [aiConfigId], references: [id], onDelete: Cascade)
+  calendar Calendar @relation(fields: [calendarId], references: [id], onDelete: Cascade)
+
+  @@unique([aiConfigId, calendarId])
+  @@map("ai_config_calendars")
+}
+
+model AiKnowledgeDocument {
+  id          String   @id @default(cuid())
+  workspaceId String
+  title       String
+  content     String   @db.Text
+  tags        String?
+  sourceType  String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@map("ai_knowledge_documents")
+}
+
+// ============================================
+// BILLING (PLANOS E ASSINATURAS)
+// ============================================
+
+model Plan {
+  id           String   @id @default(cuid())
+  name         String
+  description  String?
+  priceMonthly Decimal? @db.Decimal(10, 2)
+  priceYearly  Decimal? @db.Decimal(10, 2)
+  limits       Json // Ex: { users: 5, channels: 10, deals: 100 }
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  subscriptions Subscription[]
+
+  @@map("plans")
+}
+
+model Subscription {
+  id                     String               @id @default(cuid())
+  workspaceId            String
+  planId                 String
+  provider               SubscriptionProvider @default(STRIPE)
+  providerCustomerId     String?
+  providerSubscriptionId String?
+  status                 SubscriptionStatus   @default(ACTIVE)
+  currentPeriodStart     DateTime?
+  currentPeriodEnd       DateTime?
+  cancelAtPeriodEnd      Boolean              @default(false)
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  plan      Plan      @relation(fields: [planId], references: [id])
+
+  @@map("subscriptions")
+}
+
+enum SubscriptionProvider {
+  STRIPE
+  MERCADO_PAGO
+  OTHER
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  CANCELED
+  PAST_DUE
+  TRIALING
+}
+
+// ============================================
+// DEPARTAMENTOS / SETORES
+// ============================================
+// Modelo criado na ETAPA 16 - Departamentos (Setores)
+// Permite organizar conversas e atendentes por departamento/setor
+// Relacionamentos:
+// - Workspace: muitos departamentos por workspace
+// - User: usuários podem ter um departamento principal (opcional)
+// - Conversation: conversas podem ser vinculadas a um departamento (opcional)
+
+model Department {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  slug        String
+  color       String? // cor para badges (ex: "#4F46E5")
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace     Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  users         User[]
+  conversations Conversation[]
+
+  @@unique([workspaceId, slug])
+  @@map("departments")
+}
+
+// ============================================
+// WHATSAPP GATEWAY INTEGRATION
+// ============================================
+
+model WhatsappInstance {
+  id          String    @id @default(cuid())
+  workspaceId String    @unique
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  provider      String   @default("evolution") // "evolution" | "zapi" | etc.
+  instanceName  String   // Nome da instância na Evolution (ex: "chatbrain_default_workspaceId")
+  status        String   @default("disconnected") // "connected" | "qrcode" | "connecting" | "disconnected"
+  phoneNumber   String?  // número conectado, se disponível
+  lastQrCode    String?  // opcional: último QR em base64 (para debug/UX)
+  lastQrExpiresAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("whatsapp_instances")
+}
